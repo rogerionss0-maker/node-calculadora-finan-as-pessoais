@@ -1,0 +1,4 @@
+node_modules/
+.env
+# Contém o uuid real de um usuário: fica só no computador.
+thunder-collection.json
