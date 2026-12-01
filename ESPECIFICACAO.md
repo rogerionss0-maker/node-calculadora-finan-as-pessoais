@@ -7,15 +7,12 @@ Serviço Express que lê e grava os lançamentos no Supabase. Todas as respostas
 |---|---|---|
 | `SUPABASE_URL` | sim | endereço do projeto Supabase |
 | `SUPABASE_KEY` | sim | chave de acesso ao banco; nunca fica no código |
-| `API_TOKEN` | sim | senha da API, mínimo 16 caracteres |
 | `PORT` | não | porta do servidor (reserva: 3000); no Railway é informada por ele |
 
 Lidas do arquivo `.env` (modelo em `.env.example`) ou, no Railway, de *Variables*. Sem as obrigatórias, o servidor não sobe. Mudanças no `.env` só valem depois de reiniciar. Requer Node 20 ou mais novo.
 
 ## Autenticação
-`GET /transacoes` e `POST /lancamentos` exigem o cabeçalho `Authorization: Bearer <API_TOKEN>`.
-- Sem o cabeçalho, ou com token errado: **401** `{ "erro": "nao_autorizado" }`. A checagem vem antes de qualquer validação.
-- `GET /health` e `GET /status` são abertos.
+**Nenhuma.** Todas as rotas são abertas: quem tiver a URL lê os lançamentos e grava novos.
 
 ## GET /health
 - **200** `{ "servico": "financas-claudia", "versao": "1.0.0" }`
@@ -26,7 +23,7 @@ Para saber se o serviço está no ar. Não consulta o Supabase: um 200 aqui não
   - `hora`: hora atual do servidor, ISO 8601 em UTC.
 
 ## GET /transacoes?mes=AAAA-MM
-Lançamentos do **usuário 1** (a Cláudia) no mês, com os totais por tipo. Exige token.
+Lançamentos do **usuário 1** (a Cláudia) no mês, com os totais por tipo.
 
 ### Entrada
 | Parâmetro | Regra |
@@ -59,7 +56,7 @@ Lançamentos do **usuário 1** (a Cláudia) no mês, com os totais por tipo. Exi
 - **500** `{ "erro": "erro_ao_consultar" }`: o Supabase devolveu erro ou não respondeu. O detalhe aparece só no log do servidor.
 
 ## POST /lancamentos
-Insere uma linha na tabela `lancamentos`. Exige token.
+Insere uma linha na tabela `lancamentos`.
 
 ### Entrada (corpo JSON)
 Todos os campos são obrigatórios.
@@ -88,11 +85,10 @@ Outros campos enviados são ignorados. O `lancamento_id` é gerado pelo banco.
 ### Erros
 Nenhum 400 chega a chamar o Supabase. Avaliadas nesta ordem; a primeira que falhar responde.
 
-1. **401** `{ "erro": "nao_autorizado" }`
-2. **400** `{ "erro": "valor_invalido" }`: `valor` ausente, não numérico ou ≤ 0.
-3. **400** `{ "erro": "campos_invalidos", "campos": ["descricao"] }`: lista só os campos errados, na ordem `usuario_id`, `conta_id`, `categoria_id`, `tipo`, `data_lancamento`, `descricao`.
-4. **400** `{ "erro": "json_invalido" }`: corpo que não é um JSON válido.
-5. **500** `{ "erro": "erro_ao_gravar" }`: o Supabase devolveu erro ou não respondeu. O detalhe aparece só no log (`Erro do Supabase:`). `23503` (chave estrangeira) costuma indicar conta ou categoria que não existe ou não é do usuário.
+1. **400** `{ "erro": "valor_invalido" }`: `valor` ausente, não numérico ou ≤ 0.
+2. **400** `{ "erro": "campos_invalidos", "campos": ["descricao"] }`: lista só os campos errados, na ordem `usuario_id`, `conta_id`, `categoria_id`, `tipo`, `data_lancamento`, `descricao`.
+3. **400** `{ "erro": "json_invalido" }`: corpo que não é um JSON válido.
+4. **500** `{ "erro": "erro_ao_gravar" }`: o Supabase devolveu erro ou não respondeu. O detalhe aparece só no log (`Erro do Supabase:`). `23503` (chave estrangeira) costuma indicar conta ou categoria que não existe ou não é do usuário.
 
 ## Outras respostas
 - Rota inexistente: **404** `{ "erro": "rota_inexistente" }`.
@@ -102,11 +98,9 @@ Nenhum 400 chega a chamar o Supabase. Avaliadas nesta ordem; a primeira que falh
 - `data` passou a se chamar `data_lancamento`.
 - `usuario_id`, `conta_id`, `categoria_id` e `tipo` passaram a ser obrigatórios no POST.
 - O 201 devolve `criado` e `lancamento_id`.
-- O `POST /lancamentos` passou a exigir token.
 - JSON malformado passou de `valor_invalido` para `json_invalido`.
 
 ## Pendências
-- **Publicação:** o token é uma senha única para todos os chamadores. Se vazar, troque `API_TOKEN` (no `.env` e no Railway).
-- **Chave do banco:** a chave *secret* ignora a RLS; a proteção da API depende só do token. Não compartilhe a URL junto com o token.
+- **Sem autenticação:** com a chave *secret* (que ignora a RLS), qualquer pessoa com a URL pública lê os dados da Cláudia e grava lançamentos no banco. Use só em teste local ou com a URL mantida em segredo.
 - **Usuário fixo:** `GET /transacoes` só devolve o usuário 1.
 - **Previstos:** sem a coluna `situacao`, os totais somam todos os lançamentos do mês.

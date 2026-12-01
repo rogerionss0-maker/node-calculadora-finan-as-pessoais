@@ -1,18 +1,12 @@
 require("dotenv").config({ quiet: true });
 
-const crypto = require("crypto");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
 
-const { SUPABASE_URL, SUPABASE_KEY, API_TOKEN } = process.env;
+const { SUPABASE_URL, SUPABASE_KEY } = process.env;
 
 if (!SUPABASE_URL || !SUPABASE_KEY) {
   console.error("Defina SUPABASE_URL e SUPABASE_KEY no arquivo .env (veja .env.example).");
-  process.exit(1);
-}
-
-if (!API_TOKEN || API_TOKEN.length < 16) {
-  console.error("Defina API_TOKEN (mínimo 16 caracteres) no arquivo .env (veja .env.example).");
   process.exit(1);
 }
 
@@ -33,18 +27,6 @@ const TAMANHO_PAGINA = 1000;
 const MES_VALIDO = /^(19|2\d)\d{2}-(0[1-9]|1[0-2])$/;
 
 app.use(express.json());
-
-// Exige "Authorization: Bearer <API_TOKEN>". Compara por hash, em tempo constante.
-const hash = (texto) => crypto.createHash("sha256").update(texto).digest();
-function exigirToken(req, res, next) {
-  const [esquema, token] = (req.get("authorization") || "").split(" ");
-  const ok = esquema === "Bearer" && token && crypto.timingSafeEqual(hash(token), hash(API_TOKEN));
-  if (!ok) {
-    res.set("WWW-Authenticate", "Bearer");
-    return res.status(401).json({ erro: "nao_autorizado" });
-  }
-  next();
-}
 
 app.get("/health", (req, res) => {
   res.status(200).json({ servico: SERVICO, versao: VERSAO });
@@ -72,7 +54,7 @@ function periodoDoMes(mes) {
   return { inicio: `${mes}-01`, fim: seguinte };
 }
 
-app.get("/transacoes", exigirToken, async (req, res) => {
+app.get("/transacoes", async (req, res) => {
   const { mes } = req.query;
 
   // Ausente, repetido (?mes=a&mes=b chega como lista) ou fora do formato: 400.
@@ -125,7 +107,7 @@ app.get("/transacoes", exigirToken, async (req, res) => {
   });
 });
 
-app.post("/lancamentos", exigirToken, async (req, res) => {
+app.post("/lancamentos", async (req, res) => {
   const { usuario_id, conta_id, categoria_id, tipo, valor, data_lancamento, descricao } = req.body || {};
 
   // Aceita apenas número ou texto numérico (ex.: "89.05"); rejeita true, null, [], {} etc.
