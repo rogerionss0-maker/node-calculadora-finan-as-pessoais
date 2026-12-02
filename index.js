@@ -21,6 +21,8 @@ const VERSAO = "1.0.0";
 
 // GET /transacoes devolve sempre os lançamentos deste usuário (a Cláudia).
 const USUARIO_TRANSACOES = 1;
+// O webhook do Tally grava sempre para este usuário (a Cláudia); o e-mail do formulário não é usado.
+const USUARIO_TALLY = 1;
 // O formulário do Tally não informa conta nem categoria; todo lançamento vai para estas.
 // Padrão (da Cláudia): conta 1, categoria 1 (Mercado) para saída e 13 (Salario) para entrada.
 // Troque por TALLY_CONTA_ID, TALLY_CATEGORIA_ID e TALLY_CATEGORIA_ENTRADA_ID.
@@ -244,7 +246,6 @@ app.post("/webhooks/tally", async (req, res) => {
   const submissionId = dados.submissionId;
   const fields = camposDoTally(dados.fields);
 
-  const email = typeof fields.email === "string" ? fields.email.trim().toLowerCase() : "";
   const valor = valorBrasileiro(fields.valor);
   const descricao = typeof fields.descricao === "string" ? fields.descricao.trim() : "";
   // Sem campo de tipo no formulário, o lançamento é uma saída.
@@ -255,7 +256,6 @@ app.post("/webhooks/tally", async (req, res) => {
 
   const campos = [];
   if (typeof submissionId !== "string" || submissionId.trim() === "") campos.push("submissionId");
-  if (!email.includes("@")) campos.push("email");
   if (tipo === null) campos.push("tipo");
   if (valor === null) campos.push("valor");
   if (data_lancamento === null) campos.push("data");
@@ -265,28 +265,13 @@ app.post("/webhooks/tally", async (req, res) => {
     return res.status(400).json({ erro: "campos_invalidos", campos });
   }
 
-  // A pessoa é identificada pelo e-mail do formulário.
-  const { data: usuario, error: erroUsuario } = await supabase
-    .from("usuarios")
-    .select("usuario_id")
-    .eq("email", email)
-    .maybeSingle();
-
-  if (erroUsuario) {
-    console.error("Erro do Supabase:", erroUsuario.code, erroUsuario.message);
-    return res.status(500).json({ erro: "erro_ao_gravar" });
-  }
-  if (!usuario) {
-    return res.status(400).json({ erro: "usuario_nao_encontrado" });
-  }
-
   // Um submissionId nunca vira dois lançamentos: o próprio banco decide, de forma atômica,
   // pelo índice único de submissao_tally. Em conflito a linha é ignorada e nada é devolvido.
   const { data, error } = await supabase
     .from("lancamentos")
     .upsert(
       {
-        usuario_id: usuario.usuario_id,
+        usuario_id: USUARIO_TALLY,
         conta_id: TALLY_CONTA_ID,
         categoria_id: tipo === "entrada" ? TALLY_CATEGORIA_ENTRADA_ID : TALLY_CATEGORIA_ID,
         tipo,

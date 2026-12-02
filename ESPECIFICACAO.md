@@ -96,6 +96,8 @@ Nenhum 400 chega a chamar o Supabase. Avaliadas nesta ordem; a primeira que falh
 ## POST /webhooks/tally
 Recebe as respostas do formulário do Tally e grava cada uma como um lançamento. Um mesmo `submissionId` nunca vira dois lançamentos.
 
+**Todo lançamento é gravado para a Cláudia (`usuario_id` 1).** O e-mail do formulário não é usado: qualquer e-mail, vazio ou até a ausência do campo, grava na conta dela.
+
 ### Requisito no banco
 A tabela `lancamentos` precisa da coluna `submissao_tally` com índice **único e sem cláusula `where`** (o `onConflict` não funciona com índice parcial):
 ```sql
@@ -131,7 +133,7 @@ Cada campo é reconhecido pelo rótulo (sem acento e sem diferenciar maiúsculas
 | Dado | Rótulos aceitos | Tipo do campo no Tally | Regra |
 |---|---|---|---|
 | `submissionId` | (em `data.submissionId`) | | texto não vazio; vai para `submissao_tally` |
-| e-mail | `E-mail`, `Email` | `INPUT_EMAIL` | identifica a pessoa na tabela `usuarios` (sem diferenciar maiúsculas e espaços) |
+| e-mail | `E-mail`, `Email` | `INPUT_EMAIL` | **ignorado**: não identifica ninguém e não é validado |
 | tipo | `Tipo`, `Tipo de Lançamento` | `DROPDOWN`, `MULTIPLE_CHOICE` | texto da opção marcada: `Entrada` ou `Saída`. Sem campo de tipo no formulário, vale `saida` |
 | valor | `Valor` | `INPUT_NUMBER` | número ou texto no formato brasileiro: `1000`, `"1.250,80"`, `"R$ 1.250,80"`; maior que zero, até 2 casas |
 | data | `Data` | `INPUT_DATE` | `AAAA-MM-DD` ou `DD/MM/AAAA`, data real. **Sem campo de data**, vale o dia do envio (`data.createdAt`, ou `createdAt` do topo) no **horário de São Paulo** |
@@ -149,10 +151,9 @@ A deduplicação é feita pelo banco, de forma atômica (`upsert` com `onConflic
 ### Erros
 Nenhum 400 grava no banco. O Tally tenta de novo qualquer resposta que não seja 2xx.
 
-1. **400** `{ "erro": "campos_invalidos", "campos": ["valor"] }`: lista só os campos errados, na ordem `submissionId`, `email`, `tipo`, `valor`, `data`, `descricao`. Opção de tipo desconhecida (ou lista sem `options`) cai em `tipo`.
-2. **400** `{ "erro": "usuario_nao_encontrado" }`: o e-mail não está em `usuarios`.
-3. **400** `{ "erro": "json_invalido" }`: corpo que não é um JSON válido.
-4. **500** `{ "erro": "erro_ao_gravar" }`: o Supabase devolveu erro ou não respondeu (inclusive na busca do usuário). O detalhe aparece só no log. `23503` (chave estrangeira) costuma indicar que a conta ou a categoria padrão não pertence à pessoa do e-mail.
+1. **400** `{ "erro": "campos_invalidos", "campos": ["valor"] }`: lista só os campos errados, na ordem `submissionId`, `tipo`, `valor`, `data`, `descricao`. Opção de tipo desconhecida (ou lista sem `options`) cai em `tipo`.
+2. **400** `{ "erro": "json_invalido" }`: corpo que não é um JSON válido.
+3. **500** `{ "erro": "erro_ao_gravar" }`: o Supabase devolveu erro ou não respondeu. O detalhe aparece só no log. `23503` (chave estrangeira) costuma indicar que a conta ou a categoria padrão não existe ou não é da Cláudia.
 
 ## Outras respostas
 - Rota inexistente: **404** `{ "erro": "rota_inexistente" }`.
@@ -167,8 +168,8 @@ Nenhum 400 grava no banco. O Tally tenta de novo qualquer resposta que não seja
 
 ## Pendências
 - **Sem autenticação:** com a chave *secret* (que ignora a RLS), qualquer pessoa com a URL pública lê os dados da Cláudia e grava lançamentos no banco. Use só em teste local ou com a URL mantida em segredo.
-- **Webhook sem assinatura:** `POST /webhooks/tally` não verifica a assinatura do Tally. Quem souber a URL cria lançamentos em nome de qualquer e-mail cadastrado.
-- **Conta e categoria do Tally:** os padrões (conta 1, categorias 1 e 13) são da Cláudia. Um e-mail de outra pessoa dá 500 por chave estrangeira, até haver conta e categoria por pessoa.
+- **Webhook sem assinatura:** `POST /webhooks/tally` não verifica a assinatura do Tally e não confere o e-mail. Quem souber a URL cria lançamentos na conta da Cláudia.
+- **Usuário fixo no Tally:** o webhook só grava para o usuário 1. Para outras pessoas, será preciso voltar a identificar por e-mail e ter conta e categoria próprias.
 - **Banco:** a coluna `submissao_tally` e o índice único precisam existir (ver o SQL na seção do webhook).
 - **Usuário fixo:** `GET /transacoes` só devolve o usuário 1.
 - **Previstos:** sem a coluna `situacao`, os totais somam todos os lançamentos do mês.
