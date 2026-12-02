@@ -21,10 +21,12 @@ const VERSAO = "1.0.0";
 
 // GET /transacoes devolve sempre os lançamentos deste usuário (a Cláudia).
 const USUARIO_TRANSACOES = 1;
-// O formulário do Tally não informa conta nem categoria; todo lançamento vai para estas
-// (padrão: conta 1 e categoria 1). Troque pelas variáveis TALLY_CONTA_ID e TALLY_CATEGORIA_ID.
+// O formulário do Tally não informa conta nem categoria; todo lançamento vai para estas.
+// Padrão (da Cláudia): conta 1, categoria 1 (Mercado) para saída e 13 (Salario) para entrada.
+// Troque por TALLY_CONTA_ID, TALLY_CATEGORIA_ID e TALLY_CATEGORIA_ENTRADA_ID.
 const TALLY_CONTA_ID = Number(process.env.TALLY_CONTA_ID) || 1;
 const TALLY_CATEGORIA_ID = Number(process.env.TALLY_CATEGORIA_ID) || 1;
+const TALLY_CATEGORIA_ENTRADA_ID = Number(process.env.TALLY_CATEGORIA_ENTRADA_ID) || 13;
 // O Supabase devolve no máximo 1000 linhas por consulta; lemos o mês em páginas.
 const TAMANHO_PAGINA = 1000;
 // Formato estrito AAAA-MM, de 1900 a 2999 (mês 01 a 12).
@@ -170,22 +172,71 @@ function dataBrasileira(texto) {
   return dataValida(iso) ? iso : null;
 }
 
-// O corpo do exemplo traz fields como objeto; o Tally também pode mandar uma lista de
-// { key, label, value }. Os dois formatos viram um objeto { email, valor, data, descricao }.
+const semAcento = (t) => String(t ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").trim().toLowerCase();
+
+// Rótulos conhecidos de cada campo e, quando o rótulo vem vazio (null), o tipo do campo no Tally.
+const ROTULOS = {
+  email: ["email", "e-mail"],
+  tipo: ["tipo", "tipo de lancamento"],
+  valor: ["valor"],
+  data: ["data", "data do lancamento"],
+  descricao: ["descricao"],
+};
+const CAMPO_POR_TIPO = {
+  INPUT_EMAIL: "email",
+  DROPDOWN: "tipo",
+  MULTIPLE_CHOICE: "tipo",
+  INPUT_NUMBER: "valor",
+  INPUT_DATE: "data",
+  INPUT_TEXT: "descricao",
+  TEXTAREA: "descricao",
+};
+
+// Lista suspensa: value traz os ids marcados e o texto está em options ("Entrada", "Saída").
+function valorDoCampo(f) {
+  if (!Array.isArray(f.value)) return f.value;
+  const opcao = (f.options || []).find((o) => o && o.id === f.value[0]);
+  return opcao ? opcao.text : f.value[0];
+}
+
+// fields chega como lista [{ key, label, type, value }] (formato real do Tally) ou como objeto
+// { email, valor, ... } (formato simples). Os dois viram { email, tipo, valor, data, descricao }.
 function camposDoTally(fields) {
-  if (Array.isArray(fields)) {
-    const objeto = {};
+  if (!Array.isArray(fields)) return fields && typeof fields === "object" ? fields : {};
+  const objeto = {};
+  const usados = new Set();
+  for (const passo of ["rotulo", "tipo"]) {
     for (const f of fields) {
-      if (!f) continue;
-      // Indexa pelo rótulo e pela chave, para casar com "Email"/"email" em qualquer um dos dois.
-      for (const nome of [f.label, f.key]) {
-        const chave = String(nome || "").trim().toLowerCase();
-        if (chave && !(chave in objeto)) objeto[chave] = f.value;
+      if (!f || usados.has(f)) continue;
+      const destino =
+        passo === "rotulo"
+          ? Object.keys(ROTULOS).find((k) => ROTULOS[k].includes(semAcento(f.label)))
+          : CAMPO_POR_TIPO[f.type];
+      if (destino && !(destino in objeto)) {
+        objeto[destino] = valorDoCampo(f);
+        usados.add(f);
       }
     }
-    return objeto;
   }
-  return fields && typeof fields === "object" ? fields : {};
+  return objeto;
+}
+
+// "Entrada" / "Saída" -> "entrada" / "saida". Qualquer outra coisa -> null.
+function tipoDoLancamento(texto) {
+  const t = semAcento(texto);
+  return t === "entrada" || t === "saida" ? t : null;
+}
+
+// Dia no Brasil (AAAA-MM-DD) de um instante ISO. 00:46 UTC ainda é o dia anterior em São Paulo.
+function diaNoBrasil(iso) {
+  const d = new Date(iso);
+  if (typeof iso !== "string" || Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
 }
 
 app.post("/webhooks/tally", async (req, res) => {
@@ -195,12 +246,17 @@ app.post("/webhooks/tally", async (req, res) => {
 
   const email = typeof fields.email === "string" ? fields.email.trim().toLowerCase() : "";
   const valor = valorBrasileiro(fields.valor);
-  const data_lancamento = dataBrasileira(fields.data);
   const descricao = typeof fields.descricao === "string" ? fields.descricao.trim() : "";
+  // Sem campo de tipo no formulário, o lançamento é uma saída.
+  const tipo = fields.tipo === undefined ? "saida" : tipoDoLancamento(fields.tipo);
+  // Sem campo de data no formulário, vale o dia do envio (no horário do Brasil).
+  const data_lancamento =
+    fields.data === undefined ? diaNoBrasil(dados.createdAt || (req.body && req.body.createdAt)) : dataBrasileira(fields.data);
 
   const campos = [];
   if (typeof submissionId !== "string" || submissionId.trim() === "") campos.push("submissionId");
   if (!email.includes("@")) campos.push("email");
+  if (tipo === null) campos.push("tipo");
   if (valor === null) campos.push("valor");
   if (data_lancamento === null) campos.push("data");
   if (descricao === "") campos.push("descricao");
@@ -232,8 +288,8 @@ app.post("/webhooks/tally", async (req, res) => {
       {
         usuario_id: usuario.usuario_id,
         conta_id: TALLY_CONTA_ID,
-        categoria_id: TALLY_CATEGORIA_ID,
-        tipo: "saida",
+        categoria_id: tipo === "entrada" ? TALLY_CATEGORIA_ENTRADA_ID : TALLY_CATEGORIA_ID,
+        tipo,
         valor,
         data_lancamento,
         descricao,
