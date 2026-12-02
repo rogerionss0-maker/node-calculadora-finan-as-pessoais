@@ -21,6 +21,10 @@ const VERSAO = "1.0.0";
 
 // GET /transacoes devolve sempre os lançamentos deste usuário (a Cláudia).
 const USUARIO_TRANSACOES = 1;
+// O formulário do Tally não informa conta nem categoria; todo lançamento vai para estas
+// (padrão: conta 1 e categoria 1). Troque pelas variáveis TALLY_CONTA_ID e TALLY_CATEGORIA_ID.
+const TALLY_CONTA_ID = Number(process.env.TALLY_CONTA_ID) || 1;
+const TALLY_CATEGORIA_ID = Number(process.env.TALLY_CATEGORIA_ID) || 1;
 // O Supabase devolve no máximo 1000 linhas por consulta; lemos o mês em páginas.
 const TAMANHO_PAGINA = 1000;
 // Formato estrito AAAA-MM, de 1900 a 2999 (mês 01 a 12).
@@ -144,6 +148,111 @@ app.post("/lancamentos", async (req, res) => {
   }
 
   res.status(201).json({ criado: true, lancamento_id: data.lancamento_id });
+});
+
+// "1.250,80" ou "R$ 1.250,80" ou 1250.8 (número) -> 1250.8. Devolve null se não for um valor positivo.
+function valorBrasileiro(valor) {
+  if (typeof valor === "number") return Number.isFinite(valor) && valor > 0 ? Math.round(valor * 100) / 100 : null;
+  if (typeof valor !== "string") return null;
+  const texto = valor.replace(/^\s*R\$\s*/i, "").trim();
+  // Milhar com ponto (opcional), vírgula decimal com até 2 casas (opcional).
+  if (!/^(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(texto)) return null;
+  const numero = Number(texto.replace(/\./g, "").replace(",", "."));
+  return numero > 0 ? Math.round(numero * 100) / 100 : null;
+}
+
+// "05/05/2025" -> "2025-05-05" (aceita também "2025-05-05"). Devolve null se a data não existir.
+function dataBrasileira(texto) {
+  if (typeof texto !== "string") return null;
+  const t = texto.trim();
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(t);
+  const iso = m ? `${m[3]}-${m[2]}-${m[1]}` : t;
+  return dataValida(iso) ? iso : null;
+}
+
+// O corpo do exemplo traz fields como objeto; o Tally também pode mandar uma lista de
+// { key, label, value }. Os dois formatos viram um objeto { email, valor, data, descricao }.
+function camposDoTally(fields) {
+  if (Array.isArray(fields)) {
+    const objeto = {};
+    for (const f of fields) {
+      if (!f) continue;
+      // Indexa pelo rótulo e pela chave, para casar com "Email"/"email" em qualquer um dos dois.
+      for (const nome of [f.label, f.key]) {
+        const chave = String(nome || "").trim().toLowerCase();
+        if (chave && !(chave in objeto)) objeto[chave] = f.value;
+      }
+    }
+    return objeto;
+  }
+  return fields && typeof fields === "object" ? fields : {};
+}
+
+app.post("/webhooks/tally", async (req, res) => {
+  const dados = (req.body && req.body.data) || {};
+  const submissionId = dados.submissionId;
+  const fields = camposDoTally(dados.fields);
+
+  const email = typeof fields.email === "string" ? fields.email.trim().toLowerCase() : "";
+  const valor = valorBrasileiro(fields.valor);
+  const data_lancamento = dataBrasileira(fields.data);
+  const descricao = typeof fields.descricao === "string" ? fields.descricao.trim() : "";
+
+  const campos = [];
+  if (typeof submissionId !== "string" || submissionId.trim() === "") campos.push("submissionId");
+  if (!email.includes("@")) campos.push("email");
+  if (valor === null) campos.push("valor");
+  if (data_lancamento === null) campos.push("data");
+  if (descricao === "") campos.push("descricao");
+
+  if (campos.length > 0) {
+    return res.status(400).json({ erro: "campos_invalidos", campos });
+  }
+
+  // A pessoa é identificada pelo e-mail do formulário.
+  const { data: usuario, error: erroUsuario } = await supabase
+    .from("usuarios")
+    .select("usuario_id")
+    .eq("email", email)
+    .maybeSingle();
+
+  if (erroUsuario) {
+    console.error("Erro do Supabase:", erroUsuario.code, erroUsuario.message);
+    return res.status(500).json({ erro: "erro_ao_gravar" });
+  }
+  if (!usuario) {
+    return res.status(400).json({ erro: "usuario_nao_encontrado" });
+  }
+
+  // Um submissionId nunca vira dois lançamentos: o próprio banco decide, de forma atômica,
+  // pelo índice único de submissao_tally. Em conflito a linha é ignorada e nada é devolvido.
+  const { data, error } = await supabase
+    .from("lancamentos")
+    .upsert(
+      {
+        usuario_id: usuario.usuario_id,
+        conta_id: TALLY_CONTA_ID,
+        categoria_id: TALLY_CATEGORIA_ID,
+        tipo: "saida",
+        valor,
+        data_lancamento,
+        descricao,
+        submissao_tally: submissionId.trim(),
+      },
+      { onConflict: "submissao_tally", ignoreDuplicates: true }
+    )
+    .select("lancamento_id");
+
+  if (error) {
+    console.error("Erro do Supabase:", error.code, error.message);
+    return res.status(500).json({ erro: "erro_ao_gravar" });
+  }
+
+  // Nenhuma linha devolvida = o submissionId já existia (reenvio do Tally).
+  if (!data || data.length === 0) {
+    return res.status(200).json({ duplicado: true });
+  }
+  res.status(201).json({ duplicado: false });
 });
 
 app.use((req, res) => {
