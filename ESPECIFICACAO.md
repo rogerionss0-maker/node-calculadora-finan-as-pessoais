@@ -8,6 +8,9 @@ Serviço Express que lê e grava os lançamentos no Supabase. Todas as respostas
 | `SUPABASE_URL` | sim | endereço do projeto Supabase |
 | `SUPABASE_KEY` | sim | chave de acesso ao banco; nunca fica no código |
 | `PORT` | não | porta do servidor (reserva: 3000); no Railway é informada por ele |
+| `TALLY_CONTA_ID` | não | conta dos lançamentos vindos do Tally (padrão 1) |
+| `TALLY_CATEGORIA_ID` | não | categoria das saídas vindas do Tally (padrão 1) |
+| `TALLY_CATEGORIA_ENTRADA_ID` | não | categoria das entradas vindas do Tally (padrão 13) |
 
 Lidas do arquivo `.env` (modelo em `.env.example`) ou, no Railway, de *Variables*. Sem as obrigatórias, o servidor não sobe. Mudanças no `.env` só valem depois de reiniciar. Requer Node 20 ou mais novo.
 
@@ -90,6 +93,67 @@ Nenhum 400 chega a chamar o Supabase. Avaliadas nesta ordem; a primeira que falh
 3. **400** `{ "erro": "json_invalido" }`: corpo que não é um JSON válido.
 4. **500** `{ "erro": "erro_ao_gravar" }`: o Supabase devolveu erro ou não respondeu. O detalhe aparece só no log (`Erro do Supabase:`). `23503` (chave estrangeira) costuma indicar conta ou categoria que não existe ou não é do usuário.
 
+## POST /webhooks/tally
+Recebe as respostas do formulário do Tally e grava cada uma como um lançamento. Um mesmo `submissionId` nunca vira dois lançamentos.
+
+### Requisito no banco
+A tabela `lancamentos` precisa da coluna `submissao_tally` com índice **único e sem cláusula `where`** (o `onConflict` não funciona com índice parcial):
+```sql
+alter table lancamentos add column submissao_tally text;
+create unique index lancamentos_submissao_tally_key on lancamentos (submissao_tally);
+```
+Sem isso, todo envio válido responde 500 `erro_ao_gravar`.
+
+### Entrada (corpo JSON do Tally)
+```json
+{
+  "createdAt": "2026-12-02T00:46:22.714Z",
+  "data": {
+    "submissionId": "lap8AGk",
+    "createdAt": "2026-12-02T00:46:22.000Z",
+    "fields": [
+      { "key": "question_Rv8Xzp", "label": "E-mail", "type": "INPUT_EMAIL", "value": "claudia@exemplo.com.br" },
+      { "key": "question_4APgld", "label": "Tipo de Lançamento", "type": "DROPDOWN",
+        "value": ["7b7afbcf-f91c-4010-805c-1d13adde65c6"],
+        "options": [{ "id": "7b7afbcf-f91c-4010-805c-1d13adde65c6", "text": "Entrada" },
+                    { "id": "ae662b55-56cd-4b94-b18c-7aca9257be49", "text": "Saída" }] },
+      { "key": "question_j5GO8Y", "label": "Valor", "type": "INPUT_NUMBER", "value": 1000 },
+      { "key": "question_21OM9g", "label": null, "type": "INPUT_TEXT", "value": "Salário" }
+    ]
+  }
+}
+```
+Os demais campos do Tally (`eventId`, `formId`, links etc.) são ignorados. `fields` também pode ser um objeto simples `{ "email", "valor", "data", "descricao" }`.
+
+### Como cada campo é lido
+Cada campo é reconhecido pelo rótulo (sem acento e sem diferenciar maiúsculas) e, se o rótulo não bater ou vier `null`, pelo tipo do campo.
+
+| Dado | Rótulos aceitos | Tipo do campo no Tally | Regra |
+|---|---|---|---|
+| `submissionId` | (em `data.submissionId`) | | texto não vazio; vai para `submissao_tally` |
+| e-mail | `E-mail`, `Email` | `INPUT_EMAIL` | identifica a pessoa na tabela `usuarios` (sem diferenciar maiúsculas e espaços) |
+| tipo | `Tipo`, `Tipo de Lançamento` | `DROPDOWN`, `MULTIPLE_CHOICE` | texto da opção marcada: `Entrada` ou `Saída`. Sem campo de tipo no formulário, vale `saida` |
+| valor | `Valor` | `INPUT_NUMBER` | número ou texto no formato brasileiro: `1000`, `"1.250,80"`, `"R$ 1.250,80"`; maior que zero, até 2 casas |
+| data | `Data` | `INPUT_DATE` | `AAAA-MM-DD` ou `DD/MM/AAAA`, data real. **Sem campo de data**, vale o dia do envio (`data.createdAt`, ou `createdAt` do topo) no **horário de São Paulo** |
+| descrição | `Descrição` | `INPUT_TEXT`, `TEXTAREA` | texto não vazio |
+
+- A data do envio usa o fuso de São Paulo: `2026-12-02T00:46Z` vira `2026-12-01`.
+- Conta e categoria não vêm do formulário. A conta é `TALLY_CONTA_ID`; a categoria é `TALLY_CATEGORIA_ID` para saída e `TALLY_CATEGORIA_ENTRADA_ID` para entrada.
+
+### Saída
+- **201** `{ "duplicado": false }`: lançamento criado.
+- **200** `{ "duplicado": true }`: o `submissionId` já existia (reenvio do Tally); nada foi criado nem alterado, mesmo que o reenvio traga valores diferentes.
+
+A deduplicação é feita pelo banco, de forma atômica (`upsert` com `onConflict: submissao_tally` e `ignoreDuplicates`), sem consultar `lancamentos` antes de gravar. Envios simultâneos do mesmo `submissionId` geram um único lançamento.
+
+### Erros
+Nenhum 400 grava no banco. O Tally tenta de novo qualquer resposta que não seja 2xx.
+
+1. **400** `{ "erro": "campos_invalidos", "campos": ["valor"] }`: lista só os campos errados, na ordem `submissionId`, `email`, `tipo`, `valor`, `data`, `descricao`. Opção de tipo desconhecida (ou lista sem `options`) cai em `tipo`.
+2. **400** `{ "erro": "usuario_nao_encontrado" }`: o e-mail não está em `usuarios`.
+3. **400** `{ "erro": "json_invalido" }`: corpo que não é um JSON válido.
+4. **500** `{ "erro": "erro_ao_gravar" }`: o Supabase devolveu erro ou não respondeu (inclusive na busca do usuário). O detalhe aparece só no log. `23503` (chave estrangeira) costuma indicar que a conta ou a categoria padrão não pertence à pessoa do e-mail.
+
 ## Outras respostas
 - Rota inexistente: **404** `{ "erro": "rota_inexistente" }`.
 - Erro inesperado: **500** `{ "erro": "erro_interno" }`.
@@ -99,8 +163,12 @@ Nenhum 400 chega a chamar o Supabase. Avaliadas nesta ordem; a primeira que falh
 - `usuario_id`, `conta_id`, `categoria_id` e `tipo` passaram a ser obrigatórios no POST.
 - O 201 devolve `criado` e `lancamento_id`.
 - JSON malformado passou de `valor_invalido` para `json_invalido`.
+- Nova rota `POST /webhooks/tally`.
 
 ## Pendências
 - **Sem autenticação:** com a chave *secret* (que ignora a RLS), qualquer pessoa com a URL pública lê os dados da Cláudia e grava lançamentos no banco. Use só em teste local ou com a URL mantida em segredo.
+- **Webhook sem assinatura:** `POST /webhooks/tally` não verifica a assinatura do Tally. Quem souber a URL cria lançamentos em nome de qualquer e-mail cadastrado.
+- **Conta e categoria do Tally:** os padrões (conta 1, categorias 1 e 13) são da Cláudia. Um e-mail de outra pessoa dá 500 por chave estrangeira, até haver conta e categoria por pessoa.
+- **Banco:** a coluna `submissao_tally` e o índice único precisam existir (ver o SQL na seção do webhook).
 - **Usuário fixo:** `GET /transacoes` só devolve o usuário 1.
 - **Previstos:** sem a coluna `situacao`, os totais somam todos os lançamentos do mês.
